@@ -1,0 +1,25 @@
+services:
+  db:
+    image: postgres:17.2-alpine
+    container_name: service-desk-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-servicedesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-servicedesk}
+      POSTGRES_DB: ${POSTGRES_DB:-servicedesk}
+    ports:
+      - "5432:5432"
+    volumes:
+      - service-desk-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-servicedesk} -d ${POSTGRES_DB:-servicedesk}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  service-desk-data:

@@ -16,8 +16,22 @@ Prisma.
 ## Install
 
 ```bash
+cp .env.example .env
 npm install
 ```
+
+## Database
+
+The database is PostgreSQL 17.2 running in Docker Compose.
+
+```bash
+docker compose up -d
+docker compose ps
+npm run db:validate
+```
+
+Prisma reads `DATABASE_URL` from `.env`. Stop the database with
+`docker compose down`; data stays in the `service-desk-data` volume.
 
 ## Run
 
