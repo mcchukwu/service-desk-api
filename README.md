@@ -28,9 +28,11 @@ The database is PostgreSQL 17.2 running in Docker Compose.
 docker compose up -d
 docker compose ps
 npm run db:validate
+npm run db:migrate
 ```
 
-Prisma reads `DATABASE_URL` from `.env`. Stop the database with
+Prisma reads `DATABASE_URL` from `.env`. `db:migrate` applies the schema to
+the local database and regenerates the client. Stop the database with
 `docker compose down`; data stays in the `service-desk-data` volume.
 
 ## Run
