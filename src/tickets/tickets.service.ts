@@ -3,6 +3,7 @@ import { Prisma, TicketPriority, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { publicUserSelect, PublicUser } from '../users/users.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
+import { QueryTicketsDto } from './dto/query-tickets.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
 
 export const ticketInclude = {
@@ -30,12 +31,30 @@ export class TicketsService {
     });
   }
 
-  findAll(actor: PublicUser) {
-    return this.prisma.ticket.findMany({
-      where: actor.role === UserRole.REQUESTER ? { requesterId: actor.id } : {},
-      include: ticketInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+  findAll(actor: PublicUser, query: QueryTicketsDto) {
+    const { page, limit } = query;
+    const where: Prisma.TicketWhereInput = {};
+
+    if (actor.role === UserRole.REQUESTER) {
+      where.requesterId = actor.id;
+    }
+    if (query.status) {
+      where.status = query.status;
+    }
+    if (query.priority) {
+      where.priority = query.priority;
+    }
+    if (query.assigneeId) {
+      where.assigneeId = query.assigneeId;
+    }
+    if (query.q) {
+      where.OR = [
+        { title: { contains: query.q, mode: 'insensitive' } },
+        { description: { contains: query.q, mode: 'insensitive' } },
+      ];
+    }
+
+    return this.paginate(where, page, limit);
   }
 
   async findOne(actor: PublicUser, id: string) {
@@ -53,6 +72,33 @@ export class TicketsService {
       data: { title: dto.title, description: dto.description },
       include: ticketInclude,
     });
+  }
+
+  private async paginate(
+    where: Prisma.TicketWhereInput,
+    page: number,
+    limit: number,
+  ) {
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.ticket.findMany({
+        where,
+        include: ticketInclude,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.ticket.count({ where }),
+    ]);
+
+    return {
+      data,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
   }
 
   private async loadTicket(id: string) {

@@ -6,12 +6,14 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PublicUser } from '../users/users.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
+import { QueryTicketsDto } from './dto/query-tickets.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
 import { TicketsService } from './tickets.service';
 
@@ -26,8 +28,8 @@ export class TicketsController {
   }
 
   @Get()
-  findAll(@CurrentUser() actor: PublicUser) {
-    return this.tickets.findAll(actor);
+  findAll(@CurrentUser() actor: PublicUser, @Query() query: QueryTicketsDto) {
+    return this.tickets.findAll(actor, query);
   }
 
   @Get(':id')
