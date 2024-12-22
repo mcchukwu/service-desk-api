@@ -3,7 +3,14 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
-import { Prisma, TicketPriority, TicketStatus, UserRole } from '@prisma/client';
+import {
+  Prisma,
+  TicketAuditAction,
+  TicketPriority,
+  TicketStatus,
+  UserRole,
+} from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   publicUserSelect,
@@ -24,22 +31,50 @@ export type TicketWithPeople = Prisma.TicketGetPayload<{
   include: typeof ticketInclude;
 }>;
 
+type LockedTicket = {
+  id: string;
+  title: string;
+  description: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+  requesterId: string;
+  assigneeId: string | null;
+  assigneeName: string | null;
+};
+
+type TicketChange = {
+  field: string;
+  previousValue: string;
+  newValue: string;
+};
+
 @Injectable()
 export class TicketsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly users: UsersService,
+    private readonly audit: AuditService,
   ) {}
 
   create(actor: PublicUser, dto: CreateTicketDto) {
-    return this.prisma.ticket.create({
-      data: {
-        title: dto.title,
-        description: dto.description,
-        priority: dto.priority ?? TicketPriority.MEDIUM,
-        requesterId: actor.id,
-      },
-      include: ticketInclude,
+    return this.prisma.$transaction(async (tx) => {
+      const ticket = await tx.ticket.create({
+        data: {
+          title: dto.title,
+          description: dto.description,
+          priority: dto.priority ?? TicketPriority.MEDIUM,
+          requesterId: actor.id,
+        },
+        include: ticketInclude,
+      });
+
+      await this.audit.record(tx, {
+        ticketId: ticket.id,
+        actorId: actor.id,
+        action: TicketAuditAction.CREATED,
+      });
+
+      return ticket;
     });
   }
 
@@ -75,64 +110,152 @@ export class TicketsService {
     return ticket;
   }
 
-  async update(actor: PublicUser, id: string, dto: UpdateTicketDto) {
-    const ticket = await this.loadTicket(id);
-    this.assertCanView(actor, ticket);
+  update(actor: PublicUser, id: string, dto: UpdateTicketDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const ticket = await this.lockTicket(tx, id);
+      this.assertCanView(actor, ticket);
 
-    return this.prisma.ticket.update({
-      where: { id },
-      data: { title: dto.title, description: dto.description },
-      include: ticketInclude,
+      const changes: TicketChange[] = [];
+
+      if (dto.title !== undefined && dto.title !== ticket.title) {
+        changes.push({
+          field: 'title',
+          previousValue: ticket.title,
+          newValue: dto.title,
+        });
+      }
+      if (
+        dto.description !== undefined &&
+        dto.description !== ticket.description
+      ) {
+        changes.push({
+          field: 'description',
+          previousValue: ticket.description,
+          newValue: dto.description,
+        });
+      }
+
+      if (changes.length === 0) {
+        return this.reloadTicket(tx, id);
+      }
+
+      const updated = await tx.ticket.update({
+        where: { id },
+        data: { title: dto.title, description: dto.description },
+        include: ticketInclude,
+      });
+
+      for (const change of changes) {
+        await this.audit.record(tx, {
+          ticketId: id,
+          actorId: actor.id,
+          action: TicketAuditAction.UPDATED,
+          ...change,
+        });
+      }
+
+      return updated;
     });
   }
 
-  async assign(id: string, assigneeId: string | null) {
-    await this.loadTicket(id);
+  assign(actor: PublicUser, id: string, assigneeId: string | null) {
+    return this.prisma.$transaction(async (tx) => {
+      const ticket = await this.lockTicket(tx, id);
+      let assigneeName: string | null = null;
 
-    if (assigneeId !== null) {
-      const assignee = await this.users.findById(assigneeId);
+      if (assigneeId !== null) {
+        const assignee = await tx.user.findUnique({
+          where: { id: assigneeId },
+          select: publicUserSelect,
+        });
 
-      if (!assignee) {
-        throw new NotFoundException('Assignee not found');
+        if (!assignee) {
+          throw new NotFoundException('Assignee not found');
+        }
+        if (assignee.role === UserRole.REQUESTER) {
+          throw new BadRequestException(
+            'Tickets can only be assigned to an agent or an admin',
+          );
+        }
+
+        assigneeName = assignee.name;
       }
-      if (assignee.role === UserRole.REQUESTER) {
+
+      if (ticket.assigneeId === assigneeId) {
+        return this.reloadTicket(tx, id);
+      }
+
+      const updated = await tx.ticket.update({
+        where: { id },
+        data: { assigneeId },
+        include: ticketInclude,
+      });
+
+      await this.audit.record(tx, {
+        ticketId: id,
+        actorId: actor.id,
+        action: TicketAuditAction.ASSIGNED,
+        field: 'assignee',
+        previousValue: ticket.assigneeName,
+        newValue: assigneeName,
+      });
+
+      return updated;
+    });
+  }
+
+  updatePriority(actor: PublicUser, id: string, priority: TicketPriority) {
+    return this.prisma.$transaction(async (tx) => {
+      const ticket = await this.lockTicket(tx, id);
+
+      const updated = await tx.ticket.update({
+        where: { id },
+        data: { priority },
+        include: ticketInclude,
+      });
+
+      if (ticket.priority !== priority) {
+        await this.audit.record(tx, {
+          ticketId: id,
+          actorId: actor.id,
+          action: TicketAuditAction.PRIORITY_CHANGED,
+          field: 'priority',
+          previousValue: ticket.priority,
+          newValue: priority,
+        });
+      }
+
+      return updated;
+    });
+  }
+
+  changeStatus(actor: PublicUser, id: string, status: TicketStatus) {
+    return this.prisma.$transaction(async (tx) => {
+      const ticket = await this.lockTicket(tx, id);
+
+      if (!canTransition(ticket.status, status)) {
         throw new BadRequestException(
-          'Tickets can only be assigned to an agent or an admin',
+          `Cannot change status from ${ticket.status} to ${status}. ` +
+            `Allowed from ${ticket.status}: ${allowedTransitions(ticket.status).join(', ')}`,
         );
       }
-    }
 
-    return this.prisma.ticket.update({
-      where: { id },
-      data: { assigneeId },
-      include: ticketInclude,
-    });
-  }
+      const updated = await tx.ticket.update({
+        where: { id },
+        data: { status },
+        include: ticketInclude,
+      });
 
-  async updatePriority(id: string, priority: TicketPriority) {
-    await this.loadTicket(id);
+      await this.audit.record(tx, {
+        ticketId: id,
+        actorId: actor.id,
+        action: TicketAuditAction.STATUS_CHANGED,
+        field: 'status',
+        previousValue: ticket.status,
+        newValue: status,
+      });
 
-    return this.prisma.ticket.update({
-      where: { id },
-      data: { priority },
-      include: ticketInclude,
-    });
-  }
-
-  async changeStatus(id: string, status: TicketStatus) {
-    const ticket = await this.loadTicket(id);
-
-    if (!canTransition(ticket.status, status)) {
-      throw new BadRequestException(
-        `Cannot change status from ${ticket.status} to ${status}. ` +
-          `Allowed from ${ticket.status}: ${allowedTransitions(ticket.status).join(', ')}`,
-      );
-    }
-
-    return this.prisma.ticket.update({
-      where: { id },
-      data: { status },
-      include: ticketInclude,
+      return updated;
     });
   }
 
@@ -176,9 +299,47 @@ export class TicketsService {
     return ticket;
   }
 
+  private reloadTicket(tx: Prisma.TransactionClient, id: string) {
+    return tx.ticket.findUniqueOrThrow({
+      where: { id },
+      include: ticketInclude,
+    });
+  }
+
+  // The row stays locked until the surrounding transaction ends, so a
+  // concurrent transition is validated against the committed state.
+  private async lockTicket(
+    tx: Prisma.TransactionClient,
+    id: string,
+  ): Promise<LockedTicket> {
+    const rows = await tx.$queryRaw<LockedTicket[]>`
+      SELECT t.id,
+             t.title,
+             t.description,
+             t.status,
+             t.priority,
+             t.requester_id AS "requesterId",
+             t.assignee_id AS "assigneeId",
+             a.name AS "assigneeName"
+      FROM tickets t
+      LEFT JOIN users a ON a.id = t.assignee_id
+      WHERE t.id = ${id}::uuid
+      FOR UPDATE OF t
+    `;
+
+    if (rows.length === 0) {
+      throw new NotFoundException('Ticket not found');
+    }
+
+    return rows[0];
+  }
+
   // A requester only ever sees their own tickets, so another ticket's id
   // looks just like a missing one.
-  private assertCanView(actor: PublicUser, ticket: TicketWithPeople) {
+  private assertCanView(
+    actor: PublicUser,
+    ticket: { requesterId: string },
+  ): void {
     if (actor.role === UserRole.REQUESTER && ticket.requesterId !== actor.id) {
       throw new NotFoundException('Ticket not found');
     }

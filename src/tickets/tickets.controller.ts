@@ -57,8 +57,12 @@ export class TicketsController {
 
   @Patch(':id/assign')
   @Roles(UserRole.AGENT, UserRole.ADMIN)
-  assign(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AssignTicketDto) {
-    return this.tickets.assign(id, dto.assigneeId);
+  assign(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignTicketDto,
+    @CurrentUser() actor: PublicUser,
+  ) {
+    return this.tickets.assign(actor, id, dto.assigneeId);
   }
 
   @Patch(':id/priority')
@@ -66,8 +70,9 @@ export class TicketsController {
   updatePriority(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateTicketPriorityDto,
+    @CurrentUser() actor: PublicUser,
   ) {
-    return this.tickets.updatePriority(id, dto.priority);
+    return this.tickets.updatePriority(actor, id, dto.priority);
   }
 
   @Patch(':id/status')
@@ -75,7 +80,8 @@ export class TicketsController {
   changeStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateTicketStatusDto,
+    @CurrentUser() actor: PublicUser,
   ) {
-    return this.tickets.changeStatus(id, dto.status);
+    return this.tickets.changeStatus(actor, id, dto.status);
   }
 }

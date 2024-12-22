@@ -27,6 +27,7 @@ model User {
   requestedTickets Ticket[]        @relation("RequestedTickets")
   assignedTickets  Ticket[]        @relation("AssignedTickets")
   comments         TicketComment[]
+  auditEntries     TicketAudit[]
 
   @@map("users")
 }
@@ -50,19 +51,30 @@ enum TicketPriority {
   @@map("ticket_priority")
 }
 
+enum TicketAuditAction {
+  CREATED
+  UPDATED
+  ASSIGNED
+  PRIORITY_CHANGED
+  STATUS_CHANGED
+
+  @@map("ticket_audit_action")
+}
+
 model Ticket {
-  id          String          @id @default(uuid()) @db.Uuid
-  title       String
-  description String
-  status      TicketStatus    @default(OPEN)
-  priority    TicketPriority  @default(MEDIUM)
-  requesterId String          @map("requester_id") @db.Uuid
-  assigneeId  String?         @map("assignee_id") @db.Uuid
-  requester   User            @relation("RequestedTickets", fields: [requesterId], references: [id])
-  assignee    User?           @relation("AssignedTickets", fields: [assigneeId], references: [id], onDelete: SetNull)
-  comments    TicketComment[]
-  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id           String          @id @default(uuid()) @db.Uuid
+  title        String
+  description  String
+  status       TicketStatus    @default(OPEN)
+  priority     TicketPriority  @default(MEDIUM)
+  requesterId  String          @map("requester_id") @db.Uuid
+  assigneeId   String?         @map("assignee_id") @db.Uuid
+  requester    User            @relation("RequestedTickets", fields: [requesterId], references: [id])
+  assignee     User?           @relation("AssignedTickets", fields: [assigneeId], references: [id], onDelete: SetNull)
+  comments     TicketComment[]
+  auditEntries TicketAudit[]
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@index([status])
   @@index([priority])
@@ -82,4 +94,20 @@ model TicketComment {
 
   @@index([ticketId, createdAt])
   @@map("ticket_comments")
+}
+
+model TicketAudit {
+  id            String            @id @default(uuid()) @db.Uuid
+  ticketId      String            @map("ticket_id") @db.Uuid
+  actorId       String?           @map("actor_id") @db.Uuid
+  action        TicketAuditAction
+  field         String?
+  previousValue String?           @map("previous_value")
+  newValue      String?           @map("new_value")
+  ticket        Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  actor         User?             @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([ticketId, createdAt])
+  @@map("ticket_audit")
 }
