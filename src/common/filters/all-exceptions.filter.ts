@@ -7,8 +7,9 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { STATUS_CODES } from 'http';
+import { RequestWithId } from '../logging/request-logging.middleware';
 
 type NestErrorResponse = {
   message?: string | string[];
@@ -27,7 +28,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request>();
+    const request = ctx.getRequest<RequestWithId>();
     const { status, message } = this.describe(exception);
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
@@ -42,6 +43,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       error: STATUS_CODES[status] ?? 'Error',
       message,
       path: request.originalUrl,
+      requestId: request.requestId,
       timestamp: new Date().toISOString(),
     });
   }
