@@ -96,7 +96,7 @@ immediately.
 | `GET` | `/auth/profile` | Authenticated | Read the current account |
 | `GET` | `/users` | Admin | List users |
 | `GET` | `/users/:id` | Admin | Read one user |
-| `PATCH` | `/users/:id/role` | Admin | Change a role, never your own |
+| `PATCH` | `/users/:id/role` | Admin | Change a role; not your own or while tickets are assigned |
 | `POST` | `/tickets` | Authenticated | Raise a ticket as the current user |
 | `GET` | `/tickets` | Authenticated | List visible tickets |
 | `GET` | `/tickets/:id` | Authenticated | Read one visible ticket |
@@ -128,8 +128,9 @@ role.
 - `status`: `OPEN`, `IN_PROGRESS`, `WAITING`, `RESOLVED` or `CLOSED`
   (default `OPEN`)
 
-Only agents and administrators can set the priority and status. Requesters
-edit the title and description.
+Requesters choose a priority when they raise a ticket and can edit the
+title and description. Only agents and administrators can change the
+priority or status afterwards.
 
 ### Status transitions
 

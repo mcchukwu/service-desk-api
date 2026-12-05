@@ -95,9 +95,11 @@ export class TicketsService {
       where.assigneeId = query.assigneeId;
     }
     if (query.q) {
+      // Keep user input literal: these are the LIKE wildcards.
+      const term = query.q.replace(/[\\%_]/g, '\\$&');
       where.OR = [
-        { title: { contains: query.q, mode: 'insensitive' } },
-        { description: { contains: query.q, mode: 'insensitive' } },
+        { title: { contains: term, mode: 'insensitive' } },
+        { description: { contains: term, mode: 'insensitive' } },
       ];
     }
 
@@ -164,21 +166,22 @@ export class TicketsService {
       let assigneeName: string | null = null;
 
       if (assigneeId !== null) {
-        const assignee = await tx.user.findUnique({
-          where: { id: assigneeId },
-          select: publicUserSelect,
-        });
+        const assignees = await tx.$queryRaw<
+          Array<{ name: string; role: UserRole }>
+        >`
+          SELECT name, role FROM users WHERE id = ${assigneeId}::uuid FOR SHARE
+        `;
 
-        if (!assignee) {
+        if (assignees.length === 0) {
           throw new NotFoundException('Assignee not found');
         }
-        if (assignee.role === UserRole.REQUESTER) {
+        if (assignees[0].role === UserRole.REQUESTER) {
           throw new BadRequestException(
             'Tickets can only be assigned to an agent or an admin',
           );
         }
 
-        assigneeName = assignee.name;
+        assigneeName = assignees[0].name;
       }
 
       if (ticket.assigneeId === assigneeId) {
@@ -208,22 +211,24 @@ export class TicketsService {
     return this.prisma.$transaction(async (tx) => {
       const ticket = await this.lockTicket(tx, id);
 
+      if (ticket.priority === priority) {
+        return this.reloadTicket(tx, id);
+      }
+
       const updated = await tx.ticket.update({
         where: { id },
         data: { priority },
         include: ticketInclude,
       });
 
-      if (ticket.priority !== priority) {
-        await this.audit.record(tx, {
-          ticketId: id,
-          actorId: actor.id,
-          action: TicketAuditAction.PRIORITY_CHANGED,
-          field: 'priority',
-          previousValue: ticket.priority,
-          newValue: priority,
-        });
-      }
+      await this.audit.record(tx, {
+        ticketId: id,
+        actorId: actor.id,
+        action: TicketAuditAction.PRIORITY_CHANGED,
+        field: 'priority',
+        previousValue: ticket.priority,
+        newValue: priority,
+      });
 
       return updated;
     });

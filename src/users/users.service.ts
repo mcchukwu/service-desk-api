@@ -63,20 +63,32 @@ export class UsersService {
       throw new BadRequestException('You cannot change your own role');
     }
 
-    try {
-      return await this.prisma.user.update({
+    return this.prisma.$transaction(async (tx) => {
+      // The row stays locked until commit, so an assignment cannot slip in
+      // between this check and the role change.
+      const users = await tx.$queryRaw<Array<{ role: UserRole }>>`
+        SELECT role FROM users WHERE id = ${id}::uuid FOR UPDATE
+      `;
+
+      if (users.length === 0) {
+        throw new NotFoundException('User not found');
+      }
+
+      if (users[0].role !== UserRole.REQUESTER && role === UserRole.REQUESTER) {
+        const assigned = await tx.ticket.count({ where: { assigneeId: id } });
+
+        if (assigned > 0) {
+          throw new BadRequestException(
+            'Unassign this user from their tickets before changing the role',
+          );
+        }
+      }
+
+      return tx.user.update({
         where: { id },
         data: { role },
         select: publicUserSelect,
       });
-    } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2025'
-      ) {
-        throw new NotFoundException('User not found');
-      }
-      throw error;
-    }
+    });
   }
 }
